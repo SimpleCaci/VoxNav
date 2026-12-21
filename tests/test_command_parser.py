@@ -27,10 +27,11 @@ class FakeExecutor:
 
 class CommandParserTests(unittest.TestCase):
     def make_parser(self):
+        self.state = AppState()
         self.executor = FakeExecutor()
         self.events = []
         return CommandParser(
-            AppState(),
+            self.state,
             self.executor,
             event_sink=lambda stage, message: self.events.append((stage, message)),
         )
@@ -46,6 +47,59 @@ class CommandParserTests(unittest.TestCase):
             ["heard", "matched", "executed"],
         )
         self.assertEqual(self.events[0][1], "copy")
+
+    def test_start_dictation_enables_text_mode(self):
+        parser = self.make_parser()
+        self.assertFalse(self.state.dictation_mode_enabled)
+
+        parser.handle_transcript("start dictation")
+
+        self.assertTrue(self.state.dictation_mode_enabled)
+        self.assertEqual(self.executor.calls, [])
+        self.assertEqual(
+            self.events,
+            [
+                ("heard", "start dictation"),
+                ("matched", "dictation mode"),
+                ("executed", "dictation mode enabled"),
+            ],
+        )
+
+    def test_dictation_types_text_even_when_it_matches_a_command(self):
+        parser = self.make_parser()
+        parser.handle_transcript("dictate")
+
+        parser.handle_transcript("take a note")
+        parser.handle_transcript("copy")
+
+        self.assertTrue(self.state.dictation_mode_enabled)
+        self.assertEqual(
+            self.executor.calls,
+            [("type_text", "take a note"), ("type_text", "copy")],
+        )
+        self.assertEqual(self.events[-2], ("matched", "dictation text"))
+
+    def test_dictation_exit_consumes_both_kinds_of_stop_phrase(self):
+        for phrase in ("stop dictation", "stop"):
+            with self.subTest(phrase=phrase):
+                parser = self.make_parser()
+                parser.handle_transcript("dictate")
+                self.assertTrue(self.state.dictation_mode_enabled)
+
+                parser.handle_transcript(phrase)
+
+                self.assertFalse(self.state.dictation_mode_enabled)
+                self.assertEqual(self.executor.calls, [])
+                self.assertEqual(
+                    self.events[-3:],
+                    [
+                        ("heard", phrase),
+                        ("matched", "leave dictation mode"),
+                        ("executed", "dictation mode disabled"),
+                    ],
+                )
+                parser.handle_transcript("copy")
+                self.assertEqual(self.executor.calls, [("send_hotkey", "ctrl+c")])
 
     def test_movement_modifier_uses_fast_step(self):
         parser = self.make_parser()
